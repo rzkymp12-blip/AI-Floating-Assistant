@@ -378,10 +378,23 @@ class MainActivity : ComponentActivity() {
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() { onStatus("Memproses suara...") }
-            override fun onError(error: Int) { onStatus("Suara gagal dikenali (kode $error)") }
+            override fun onError(error: Int) {
+                val detail = when (error) {
+                    SpeechRecognizer.ERROR_AUDIO -> "masalah audio/mikrofon"
+                    SpeechRecognizer.ERROR_CLIENT -> "perekaman terhenti"
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "izin mikrofon ditolak"
+                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "koneksi layanan pengenal suara"
+                    SpeechRecognizer.ERROR_NO_MATCH -> "ucapan tidak tertangkap; coba bicara lebih dekat dan jelas"
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "layanan suara masih sibuk; coba lagi"
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "tidak ada ucapan terdeteksi"
+                    else -> "kesalahan pengenal suara (kode $error)"
+                }
+                onStatus("Suara gagal dikenali: $detail")
+            }
             override fun onResults(results: Bundle?) {
-                val result = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (result != null) onText(result) else onStatus("Tidak ada ucapan yang dikenali")
+                val result = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+                if (!result.isNullOrBlank()) onText(result)
+                else onStatus("Tidak ada ucapan yang dikenali. Coba tahan tombol sampai selesai bicara.")
             }
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
