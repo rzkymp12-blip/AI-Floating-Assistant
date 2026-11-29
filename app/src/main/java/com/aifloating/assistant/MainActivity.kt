@@ -83,17 +83,21 @@ class MainActivity : ComponentActivity() {
         val prefs = remember { getSharedPreferences("assistant_settings", MODE_PRIVATE) }
         val messages = remember {
             mutableStateListOf(
-                ChatMessage("Halo! Aku AI Floating Assistant. Hubungkan Gemini API key melalui Pengaturan untuk mulai percakapan dengan AI online.", false)
+                ChatMessage("Halo! Aku AI Floating Assistant. Pilih OpenAI GPT atau Gemini dan masukkan API Key di Pengaturan untuk mulai ngobrol.", false)
             )
         }
         var input by remember { mutableStateOf("") }
-        var apiKey by remember { mutableStateOf(prefs.getString("gemini_key", "").orEmpty()) }
-        var keyDraft by remember { mutableStateOf(apiKey) }
+        var provider by remember { mutableStateOf(prefs.getString("ai_provider", "openai").orEmpty()) }
+        var openAiKey by remember { mutableStateOf(prefs.getString("openai_key", "").orEmpty()) }
+        var geminiKey by remember { mutableStateOf(prefs.getString("gemini_key", "").orEmpty()) }
+        var openAiKeyDraft by remember { mutableStateOf(openAiKey) }
+        var geminiKeyDraft by remember { mutableStateOf(geminiKey) }
+        val apiKey = if (provider == "openai") openAiKey else geminiKey
         var showSettings by remember { mutableStateOf(apiKey.isBlank()) }
         var listening by remember { mutableStateOf(false) }
         var busy by remember { mutableStateOf(false) }
         var speakReplies by remember { mutableStateOf(true) }
-        var status by remember { mutableStateOf(if (apiKey.isBlank()) "Tambahkan API key Gemini untuk memulai" else "Gemini online siap digunakan") }
+        var status by remember { mutableStateOf(if (apiKey.isBlank()) "Tambahkan OpenAI API Key di Pengaturan" else "${if (provider == "openai") "OpenAI GPT" else "Gemini"} siap digunakan") }
         val ttsState = remember { mutableStateOf<TextToSpeech?>(null) }
         val recognizerState = remember { mutableStateOf<SpeechRecognizer?>(null) }
 
@@ -121,14 +125,14 @@ class MainActivity : ComponentActivity() {
             if (sent.isEmpty() || busy) return
             if (apiKey.isBlank()) {
                 showSettings = true
-                status = "Tambahkan Gemini API key terlebih dahulu"
+                status = "Tambahkan ${if (provider == "openai") "OpenAI" else "Gemini"} API Key terlebih dahulu"
                 return
             }
             messages.add(ChatMessage(sent, true))
             input = ""
             busy = true
-            val wantsImage = GeminiApi.isImageRequest(sent)
-            status = if (wantsImage) "Membuat gambar dengan Gemini..." else "Menghubungi Gemini..."
+            val wantsImage = provider == "gemini" && GeminiApi.isImageRequest(sent)
+            status = if (wantsImage) "Membuat gambar dengan Gemini..." else "Menghubungi ${if (provider == "openai") "OpenAI GPT" else "Gemini"}..."
             lifecycleScope.launch {
                 try {
                     if (wantsImage) {
@@ -142,9 +146,9 @@ class MainActivity : ComponentActivity() {
                         status = "Gambar berhasil dibuat"
                         if (speakReplies) ttsState.value?.speak("Gambar berhasil dibuat.", TextToSpeech.QUEUE_FLUSH, null, "assistant_reply")
                     } else {
-                        val answer = GeminiApi.reply(apiKey, messages.toList())
+                        val answer = if (provider == "openai") OpenAiApi.reply(apiKey, messages.toList()) else GeminiApi.reply(apiKey, messages.toList())
                         messages.add(ChatMessage(answer, false))
-                        status = "Gemini online • siap"
+                        status = "${if (provider == "openai") "OpenAI GPT" else "Gemini"} online • siap"
                         if (speakReplies) ttsState.value?.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "assistant_reply")
                     }
                 } catch (e: Exception) {
@@ -186,10 +190,11 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Column {
                             Text("AI FLOATING", color = Color.White, fontSize = 23.sp)
-                            Text("GEMINI ONLINE ASSISTANT", color = Color(0xFFBBAAFF), fontSize = 12.sp)
+                            Text("${if (provider == "openai") "OPENAI GPT" else "GEMINI"} • ONLINE ASSISTANT", color = Color(0xFFBBAAFF), fontSize = 12.sp)
                         }
                         TextButton(onClick = {
-                            keyDraft = apiKey
+                            openAiKeyDraft = openAiKey
+                            geminiKeyDraft = geminiKey
                             showSettings = !showSettings
                         }) { Text("Pengaturan", color = Color(0xFFCEBFFF)) }
                     }
@@ -197,30 +202,55 @@ class MainActivity : ComponentActivity() {
                     if (showSettings) {
                         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF252942)), shape = RoundedCornerShape(16.dp)) {
                             Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                                Text("Koneksi Gemini API", color = Color.White)
+                                Text("Pilih mesin AI", color = Color.White)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        provider = "openai"
+                                        prefs.edit().putString("ai_provider", provider).apply()
+                                        status = if (openAiKey.isBlank()) "Masukkan OpenAI API Key" else "OpenAI GPT siap digunakan"
+                                    }) { Text(if (provider == "openai") "✓ OpenAI GPT" else "OpenAI GPT") }
+                                    Button(onClick = {
+                                        provider = "gemini"
+                                        prefs.edit().putString("ai_provider", provider).apply()
+                                        status = if (geminiKey.isBlank()) "Masukkan Gemini API Key" else "Gemini siap digunakan"
+                                    }) { Text(if (provider == "gemini") "✓ Gemini" else "Gemini") }
+                                }
                                 Spacer(Modifier.height(6.dp))
+                                Text("OpenAI API Key", color = Color.White)
                                 OutlinedTextField(
-                                    value = keyDraft,
-                                    onValueChange = { keyDraft = it },
+                                    value = openAiKeyDraft,
+                                    onValueChange = { openAiKeyDraft = it },
                                     modifier = Modifier.fillMaxWidth(),
-                                    label = { Text("Gemini API key") },
-                                    placeholder = { Text("Tempel API key dari Google AI Studio") },
+                                    label = { Text("OpenAI API Key") },
+                                    placeholder = { Text("Tempel API Key dari platform.openai.com") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    singleLine = true
+                                )
+                                Text("Gemini API Key (opsional)", color = Color.White)
+                                OutlinedTextField(
+                                    value = geminiKeyDraft,
+                                    onValueChange = { geminiKeyDraft = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    label = { Text("Gemini API Key") },
+                                    placeholder = { Text("Tempel API Key dari Google AI Studio") },
                                     visualTransformation = PasswordVisualTransformation(),
                                     singleLine = true
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(onClick = {
-                                        val clean = keyDraft.trim()
-                                        if (clean.isNotEmpty()) {
-                                            apiKey = clean
-                                            prefs.edit().putString("gemini_key", clean).apply()
-                                            showSettings = false
-                                            status = "API key tersimpan di perangkat"
-                                        } else status = "API key tidak boleh kosong"
+                                        openAiKey = openAiKeyDraft.trim()
+                                        geminiKey = geminiKeyDraft.trim()
+                                        prefs.edit()
+                                            .putString("openai_key", openAiKey)
+                                            .putString("gemini_key", geminiKey)
+                                            .putString("ai_provider", provider)
+                                            .apply()
+                                        status = if (apiKey.isBlank()) "API Key untuk mesin AI terpilih belum diisi" else "Pengaturan AI tersimpan di perangkat"
+                                        showSettings = false
                                     }) { Text("Simpan") }
                                     TextButton(onClick = { showSettings = false }) { Text("Tutup", color = Color.White) }
                                 }
-                                Text("Kunci disimpan di penyimpanan privat aplikasi. Jangan bagikan APK yang memakai kunci pribadi ini.", color = Color(0xFFB8B5C9), fontSize = 10.sp)
+                                Text("Kunci disimpan di penyimpanan privat aplikasi. Untuk aplikasi publik, API Key sebaiknya diamankan melalui server backend; jangan bagikan APK yang memakai kunci pribadi.", color = Color(0xFFB8B5C9), fontSize = 10.sp)
                             }
                         }
                         Spacer(Modifier.height(8.dp))
