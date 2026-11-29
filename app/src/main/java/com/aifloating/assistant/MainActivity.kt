@@ -15,8 +15,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -283,52 +286,54 @@ class MainActivity : ComponentActivity() {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Button(
-                            onClick = { },
+                        Surface(
                             modifier = Modifier
                                 .weight(1f)
-                                .pointerInput(apiKey, busy) {
-                                    detectTapGestures(
-                                        onPress = {
-                                            if (busy) {
-                                                status = "Tunggu sampai AI selesai menjawab"
-                                            } else if (ContextCompat.checkSelfPermission(
-                                                    this@MainActivity,
-                                                    Manifest.permission.RECORD_AUDIO
-                                                ) != PackageManager.PERMISSION_GRANTED
-                                            ) {
-                                                audioPermission.launch(Manifest.permission.RECORD_AUDIO)
-                                            } else {
-                                                listening = true
-                                                status = "Mendengarkan... lepaskan tombol untuk mengirim"
-                                                startListening(
-                                                    onText = { recognized ->
-                                                        listening = false
-                                                        status = "Ucapan dikenali: mengirim ke Gemini..."
-                                                        sendMessage(recognized)
-                                                    },
-                                                    onStatus = { message ->
-                                                        status = message
-                                                        if (message.startsWith("Suara gagal") ||
-                                                            message == "Tidak ada ucapan yang dikenali"
-                                                        ) listening = false
-                                                    },
-                                                    onRecognizer = { recognizerState.value = it }
-                                                )
-                                                try {
-                                                    awaitRelease()
-                                                } finally {
-                                                    recognizerState.value?.stopListening()
+                                .height(52.dp)
+                                .pointerInput(busy) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        if (busy) {
+                                            status = "Tunggu sampai AI selesai menjawab"
+                                        } else if (ContextCompat.checkSelfPermission(
+                                                this@MainActivity,
+                                                Manifest.permission.RECORD_AUDIO
+                                            ) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+                                        } else {
+                                            listening = true
+                                            status = "Mendengarkan... bicara sekarang, lalu lepaskan"
+                                            startListening(
+                                                onText = { recognized ->
                                                     listening = false
-                                                }
-                                            }
+                                                    status = "Ucapan dikenali: mengirim ke Gemini..."
+                                                    sendMessage(recognized)
+                                                },
+                                                onStatus = { message ->
+                                                    status = message
+                                                    if (message.startsWith("Suara gagal") ||
+                                                        message == "Tidak ada ucapan yang dikenali"
+                                                    ) listening = false
+                                                },
+                                                onRecognizer = { recognizerState.value = it }
+                                            )
+                                            waitForUpOrCancellation()
+                                            recognizerState.value?.stopListening()
+                                            listening = false
                                         }
-                                    )
+                                    }
                                 },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (listening) Color(0xFFB33D58) else Color(0xFF5140A5)
-                            )
-                        ) { Text(if (listening) "🎙 Lepaskan untuk kirim" else "🎙 Tekan & tahan") }
+                            shape = RoundedCornerShape(28.dp),
+                            color = if (listening) Color(0xFFB33D58) else Color(0xFF5140A5)
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(if (listening) "🎙 Lepaskan untuk kirim" else "🎙 Tekan & tahan", color = Color.White)
+                            }
+                        }
 
                         Button(
                             onClick = { sendMessage(input) },
