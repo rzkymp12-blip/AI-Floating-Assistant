@@ -27,7 +27,7 @@ object GeminiApi {
         withContext(Dispatchers.IO) {
             require(apiKey.isNotBlank()) { "Masukkan Gemini API key di Pengaturan." }
             val contents = JSONArray()
-            history.filter { it.imageBase64 == null }.takeLast(12).forEach { message ->
+            history.filter { it.imageBase64 == null }.takeLast(8).forEach { message ->
                 val role = if (message.fromUser) "user" else "model"
                 contents.put(JSONObject()
                     .put("role", role)
@@ -42,7 +42,7 @@ object GeminiApi {
                     ))
                 ))
                 .put("contents", contents)
-                .put("generationConfig", JSONObject().put("temperature", 0.8).put("maxOutputTokens", 700))
+                .put("generationConfig", JSONObject().put("temperature", 0.8).put("maxOutputTokens", 500))
 
             val response = post(apiKey, CHAT_MODEL, body)
             extractText(response).ifBlank { "AI belum memberikan jawaban. Silakan coba pertanyaan lain." }
