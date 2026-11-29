@@ -120,6 +120,46 @@ class MainActivity : ComponentActivity() {
         fun sendMessage(raw: String) {
             val sent = raw.trim()
             if (sent.isEmpty() || busy) return
+            val lower = sent.lowercase(Locale("id", "ID"))
+            val prefix = listOf("buka ", "jalankan ", "open ", "launch ").firstOrNull { lower.startsWith(it) }
+            if (prefix != null) {
+                val target = sent.substring(prefix.length).trim()
+                val yt = Regex("""^(?:youtube|yt)\s+(?:cari|search)\s+(.+)$""", RegexOption.IGNORE_CASE).find(target)
+                if (yt != null) {
+                    val query = yt.groupValues[1]
+                    val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.youtube.com/results?search_query=" + android.net.Uri.encode(query)))
+                    runCatching { startActivity(intent) }.onSuccess {
+                        messages.add(ChatMessage("Membuka hasil pencarian YouTube untuk: $query", false))
+                        status = "YouTube dibuka"
+                    }.onFailure { messages.add(ChatMessage("Tidak bisa membuka hasil YouTube.", false)) }
+                    return
+                }
+                val knownPackages = mapOf(
+                    "whatsapp" to "com.whatsapp", "wa" to "com.whatsapp",
+                    "youtube" to "com.google.android.youtube", "yt" to "com.google.android.youtube",
+                    "instagram" to "com.instagram.android", "facebook" to "com.facebook.katana",
+                    "tiktok" to "com.zhiliaoapp.musically", "telegram" to "org.telegram.messenger",
+                    "chrome" to "com.android.chrome", "gmail" to "com.google.android.gm",
+                    "pengaturan" to "com.android.settings", "settings" to "com.android.settings"
+                )
+                val packageName = knownPackages[target.lowercase(Locale.ROOT)]
+                val launchIntent = if (packageName != null) packageManager.getLaunchIntentForPackage(packageName) else {
+                    val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    packageManager.queryIntentActivities(launcherIntent, 0)
+                        .firstOrNull { it.loadLabel(packageManager).toString().equals(target, ignoreCase = true) }
+                        ?.let { Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(it.activityInfo.packageName, it.activityInfo.name) }
+                }
+                if (launchIntent != null) {
+                    runCatching { startActivity(launchIntent) }.onSuccess {
+                        messages.add(ChatMessage("Membuka aplikasi $target.", false))
+                        status = "Aplikasi dibuka"
+                    }.onFailure { messages.add(ChatMessage("Gagal membuka $target.", false)) }
+                    return
+                }
+                messages.add(ChatMessage("Aplikasi $target tidak ditemukan. Coba nama aplikasi persis seperti di HP.", false))
+                status = "Aplikasi tidak ditemukan"
+                return
+            }
             if (apiKey.isBlank()) {
                 showSettings = true
                 status = "Tambahkan Gemini API Key terlebih dahulu"
