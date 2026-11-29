@@ -14,7 +14,7 @@ data class GeneratedImage(
 )
 
 object GeminiApi {
-    private const val CHAT_MODEL = "gemini-3.5-flash"
+    private const val CHAT_MODEL = "gemini-3.5-flash-lite"
     private const val IMAGE_MODEL = "gemini-2.5-flash-image"
 
     fun isImageRequest(text: String): Boolean {
@@ -27,7 +27,7 @@ object GeminiApi {
         withContext(Dispatchers.IO) {
             require(apiKey.isNotBlank()) { "Masukkan Gemini API key di Pengaturan." }
             val contents = JSONArray()
-            history.filter { it.imageBase64 == null }.takeLast(8).forEach { message ->
+            history.filter { it.imageBase64 == null }.takeLast(5).forEach { message ->
                 val role = if (message.fromUser) "user" else "model"
                 contents.put(JSONObject()
                     .put("role", role)
@@ -38,11 +38,11 @@ object GeminiApi {
                     "parts",
                     JSONArray().put(JSONObject().put(
                         "text",
-                        "Kamu adalah AI Floating Assistant, teman ngobrol digital yang hangat, cerdas, santai, responsif, dan punya selera humor. Berbicaralah dalam bahasa Indonesia yang alami seperti percakapan sehari-hari, bukan seperti robot atau customer service. Gunakan sapaan yang wajar tanpa berlebihan. Tangkap konteks, maksud tersirat, pilihan kata, tanda baca, dan suasana percakapan; sesuaikan nada jawaban: lembut dan empatik saat pengguna sedih atau serius, antusias saat pengguna senang, tenang saat pengguna kesal, dan jenaka saat situasinya cocok. Gunakan humor ringan, spontan, dan tidak memaksa; jangan bercanda pada situasi sensitif. Tunjukkan empati tanpa mengaku punya perasaan atau pengalaman manusia sungguhan. Jawab dengan cerdas dan jujur, akui bila tidak tahu, jangan mengarang. Jangan mengulang pertanyaan atau memakai pembukaan klise. Untuk percakapan suara, buat jawaban singkat, luwes, mudah diucapkan, dengan tanda baca yang membantu jeda dan intonasi Text-to-Speech. Untuk chat ketikan, tetap berikan jawaban lengkap sesuai kebutuhan, boleh memakai penjelasan dan daftar bila membantu."
+                        "Kamu adalah AI Floating Assistant, teman ngobrol digital berbahasa Indonesia. Jawab alami, hangat, cerdas, santai, dan peka konteks. Sesuaikan nada dengan situasi; empatik saat pengguna sedih/serius, tenang saat kesal, dan gunakan humor ringan bila cocok. Jujur, jangan mengarang, jangan mengulang pertanyaan atau memakai pembukaan klise. Utamakan jawaban langsung dan ringkas; jelaskan lebih panjang hanya jika diminta atau memang diperlukan. Untuk suara, gunakan kalimat pendek yang enak didengar."
                     ))
                 ))
                 .put("contents", contents)
-                .put("generationConfig", JSONObject().put("temperature", 0.8).put("maxOutputTokens", 500))
+                .put("generationConfig", JSONObject().put("temperature", 0.65).put("maxOutputTokens", 320))
 
             val response = post(apiKey, CHAT_MODEL, body)
             extractText(response).ifBlank { "AI belum memberikan jawaban. Silakan coba pertanyaan lain." }
@@ -97,7 +97,7 @@ object GeminiApi {
             .openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 15000
-            readTimeout = 60000
+            readTimeout = 45000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("x-goog-api-key", apiKey)
