@@ -91,10 +91,11 @@ class FloatingService : Service() {
     }
 
     private fun togglePanel() {
-        if (panel != null) {
-            removePanel()
-            return
+        val launch = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
+        startActivity(launch)
+        return
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
