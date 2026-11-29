@@ -3,15 +3,18 @@ package com.aifloating.assistant
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,8 +48,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -55,7 +61,12 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-data class ChatMessage(val text: String, val fromUser: Boolean)
+data class ChatMessage(
+    val text: String,
+    val fromUser: Boolean,
+    val imageBase64: String? = null,
+    val imageMimeType: String = "image/png"
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -101,23 +112,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val audioPermission = rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { granted ->
-            if (granted) startListening(
-                onText = { input = it; listening = false; status = "Suara dikenali" },
-                onStatus = { status = it },
-                onRecognizer = { recognizerState.value = it }
-            ) else status = "Izin mikrofon belum diberikan"
-        }
-
-        val cameraLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.TakePicturePreview()
-        ) { bitmap ->
-            status = if (bitmap != null) "Foto diambil. Analisis gambar akan ditambahkan setelah chat online stabil." else "Kamera ditutup"
-            if (bitmap != null) messages.add(ChatMessage("Foto berhasil diambil. Fitur pemahaman gambar AI belum aktif pada versi ini.", false))
-        }
-
         fun sendMessage(raw: String) {
             val sent = raw.trim()
             if (sent.isEmpty() || busy) return
@@ -129,13 +123,26 @@ class MainActivity : ComponentActivity() {
             messages.add(ChatMessage(sent, true))
             input = ""
             busy = true
-            status = "Menghubungi Gemini..."
+            val wantsImage = GeminiApi.isImageRequest(sent)
+            status = if (wantsImage) "Membuat gambar dengan Gemini..." else "Menghubungi Gemini..."
             lifecycleScope.launch {
                 try {
-                    val answer = GeminiApi.reply(apiKey, messages.toList())
-                    messages.add(ChatMessage(answer, false))
-                    status = "Gemini online • siap"
-                    if (speakReplies) ttsState.value?.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "assistant_reply")
+                    if (wantsImage) {
+                        val generated = GeminiApi.generateImage(apiKey, sent)
+                        messages.add(ChatMessage(
+                            generated.text.ifBlank { "Gambar berhasil dibuat." },
+                            false,
+                            generated.imageBase64,
+                            generated.mimeType
+                        ))
+                        status = "Gambar berhasil dibuat"
+                        if (speakReplies) ttsState.value?.speak("Gambar berhasil dibuat.", TextToSpeech.QUEUE_FLUSH, null, "assistant_reply")
+                    } else {
+                        val answer = GeminiApi.reply(apiKey, messages.toList())
+                        messages.add(ChatMessage(answer, false))
+                        status = "Gemini online • siap"
+                        if (speakReplies) ttsState.value?.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "assistant_reply")
+                    }
                 } catch (e: Exception) {
                     val message = e.message ?: "Terjadi kesalahan jaringan."
                     messages.add(ChatMessage(message, false))
@@ -144,6 +151,33 @@ class MainActivity : ComponentActivity() {
                     busy = false
                 }
             }
+        }
+
+        val audioPermission = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            if (granted) {
+                listening = true
+                startListening(
+                    onText = { recognized ->
+                        listening = false
+                        status = "Ucapan dikenali, mengirim ke Gemini..."
+                        sendMessage(recognized)
+                    },
+                    onStatus = {
+                        status = it
+                        if (it.startsWith("Suara gagal") || it == "Tidak ada ucapan yang dikenali") listening = false
+                    },
+                    onRecognizer = { recognizerState.value = it }
+                )
+            } else status = "Izin mikrofon belum diberikan"
+        }
+
+        val cameraLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.TakePicturePreview()
+        ) { bitmap ->
+            status = if (bitmap != null) "Foto diambil. Analisis gambar AI akan ditambahkan pada tahap berikutnya." else "Kamera ditutup"
+            if (bitmap != null) messages.add(ChatMessage("Foto berhasil diambil. Analisis gambar belum aktif pada versi ini.", false))
         }
 
         MaterialTheme {
@@ -170,10 +204,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (showSettings) {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF252942)),
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
+                        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF252942)), shape = RoundedCornerShape(16.dp)) {
                             Column(Modifier.fillMaxWidth().padding(12.dp)) {
                                 Text("Koneksi Gemini API", color = Color.White)
                                 Spacer(Modifier.height(6.dp))
@@ -198,7 +229,7 @@ class MainActivity : ComponentActivity() {
                                     }) { Text("Simpan") }
                                     TextButton(onClick = { showSettings = false }) { Text("Tutup", color = Color.White) }
                                 }
-                                Text("Kunci disimpan di penyimpanan privat aplikasi dan tidak dimasukkan ke GitHub. Untuk aplikasi pribadi; jangan bagikan APK yang memakai kunci pribadi ini.", color = Color(0xFFB8B5C9), fontSize = 10.sp)
+                                Text("Kunci disimpan di penyimpanan privat aplikasi. Jangan bagikan APK yang memakai kunci pribadi ini.", color = Color(0xFFB8B5C9), fontSize = 10.sp)
                             }
                         }
                         Spacer(Modifier.height(8.dp))
@@ -217,13 +248,32 @@ class MainActivity : ComponentActivity() {
                                 horizontalArrangement = if (message.fromUser) Arrangement.End else Arrangement.Start
                             ) {
                                 Card(
-                                    modifier = Modifier.fillMaxWidth(0.9f),
+                                    modifier = Modifier.fillMaxWidth(0.92f),
                                     shape = RoundedCornerShape(18.dp),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = if (message.fromUser) Color(0xFF6650C8) else Color(0xFF252942)
-                                    )
+                                    colors = CardDefaults.cardColors(containerColor = if (message.fromUser) Color(0xFF6650C8) else Color(0xFF252942))
                                 ) {
-                                    Text(message.text, modifier = Modifier.padding(14.dp), color = Color.White, fontSize = 14.sp)
+                                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                                        if (message.text.isNotBlank()) {
+                                            Text(message.text, color = Color.White, fontSize = 14.sp)
+                                        }
+                                        if (!message.imageBase64.isNullOrBlank()) {
+                                            val bitmap = remember(message.imageBase64) {
+                                                runCatching {
+                                                    val bytes = Base64.decode(message.imageBase64, Base64.DEFAULT)
+                                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                                }.getOrNull()
+                                            }
+                                            if (bitmap != null) {
+                                                Spacer(Modifier.height(8.dp))
+                                                Image(
+                                                    bitmap = bitmap.asImageBitmap(),
+                                                    contentDescription = "Gambar hasil Gemini",
+                                                    modifier = Modifier.fillMaxWidth().height(260.dp),
+                                                    contentScale = ContentScale.Fit
+                                                )
+                                            } else Text("Gambar diterima tetapi gagal ditampilkan.", color = Color.White)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -248,12 +298,19 @@ class MainActivity : ComponentActivity() {
                         Button(
                             onClick = {
                                 if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                    listening = true
                                     startListening(
-                                        onText = { input = it; listening = false; status = "Suara dikenali" },
-                                        onStatus = { status = it },
+                                        onText = { recognized ->
+                                            listening = false
+                                            status = "Ucapan dikenali, mengirim ke Gemini..."
+                                            sendMessage(recognized)
+                                        },
+                                        onStatus = {
+                                            status = it
+                                            if (it.startsWith("Suara gagal") || it == "Tidak ada ucapan yang dikenali") listening = false
+                                        },
                                         onRecognizer = { recognizerState.value = it }
                                     )
-                                    listening = true
                                     status = "Mendengarkan..."
                                 } else audioPermission.launch(Manifest.permission.RECORD_AUDIO)
                             },
