@@ -182,7 +182,15 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxWidth(),
                         placeholder = { Text("Tulis pesan...", color = Color.Gray) },
                         shape = RoundedCornerShape(16.dp),
-                        keyboardActions = KeyboardActions(onSend = { sendLocalMessage(input, messages) }),
+                        keyboardActions = KeyboardActions(onSend = {
+                            val sent = input.trim()
+                            if (sent.isNotEmpty()) {
+                                sendLocalMessage(sent, messages) { answer ->
+                                    ttsState.value?.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "assistant_reply")
+                                }
+                                input = ""
+                            }
+                        }),
                         maxLines = 4
                     )
                     Spacer(Modifier.height(8.dp))
@@ -219,7 +227,9 @@ class MainActivity : ComponentActivity() {
                             onClick = {
                                 val sent = input.trim()
                                 if (sent.isNotEmpty()) {
-                                    sendLocalMessage(sent, messages)
+                                    sendLocalMessage(sent, messages) { answer ->
+                                        ttsState.value?.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "assistant_reply")
+                                    }
                                     input = ""
                                 }
                             },
@@ -238,10 +248,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun sendLocalMessage(text: String, messages: MutableList<ChatMessage>) {
+    private fun sendLocalMessage(
+        text: String,
+        messages: MutableList<ChatMessage>,
+        onAnswer: (String) -> Unit = {}
+    ) {
         messages.add(ChatMessage(text, true))
         val answer = LocalReply.respond(text)
         messages.add(ChatMessage(answer, false))
+        onAnswer(answer)
     }
 
     private fun startListening(
