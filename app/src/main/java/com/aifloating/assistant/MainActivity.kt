@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -37,7 +38,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,9 +47,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 data class ChatMessage(val text: String, val fromUser: Boolean)
@@ -62,26 +66,32 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun AssistantScreen() {
+        val prefs = remember { getSharedPreferences("assistant_settings", MODE_PRIVATE) }
         val messages = remember {
             mutableStateListOf(
-                ChatMessage(
-                    "Halo! Aku AI Floating Assistant. Saat ini fitur chat, input suara, dan pembacaan jawaban sedang disiapkan. Mesin LLM lokal akan ditambahkan pada tahap berikutnya.",
-                    false
-                )
+                ChatMessage("Halo! Aku AI Floating Assistant. Hubungkan Gemini API key melalui Pengaturan untuk mulai percakapan dengan AI online.", false)
             )
         }
         var input by remember { mutableStateOf("") }
+        var apiKey by remember { mutableStateOf(prefs.getString("gemini_key", "").orEmpty()) }
+        var keyDraft by remember { mutableStateOf(apiKey) }
+        var showSettings by remember { mutableStateOf(apiKey.isBlank()) }
         var listening by remember { mutableStateOf(false) }
-        var status by remember { mutableStateOf("Siap membantu") }
+        var busy by remember { mutableStateOf(false) }
+        var speakReplies by remember { mutableStateOf(true) }
+        var status by remember { mutableStateOf(if (apiKey.isBlank()) "Tambahkan API key Gemini untuk memulai" else "Gemini online siap digunakan") }
         val ttsState = remember { mutableStateOf<TextToSpeech?>(null) }
         val recognizerState = remember { mutableStateOf<SpeechRecognizer?>(null) }
 
         DisposableEffect(Unit) {
             val tts = TextToSpeech(this@MainActivity) { result ->
                 if (result == TextToSpeech.SUCCESS) {
-                    ttsState.value?.language = Locale("id", "ID")
+                    val voiceResult = ttsState.value?.setLanguage(Locale("id", "ID"))
                     ttsState.value?.setSpeechRate(0.94f)
                     ttsState.value?.setPitch(1.12f)
+                    if (voiceResult == TextToSpeech.LANG_MISSING_DATA || voiceResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        status = "Paket suara Indonesia belum tersedia di Android"
+                    }
                 }
             }
             ttsState.value = tts
@@ -99,19 +109,41 @@ class MainActivity : ComponentActivity() {
                 onText = { input = it; listening = false; status = "Suara dikenali" },
                 onStatus = { status = it },
                 onRecognizer = { recognizerState.value = it }
-            ) else {
-                status = "Izin mikrofon belum diberikan"
-            }
+            ) else status = "Izin mikrofon belum diberikan"
         }
 
         val cameraLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.TakePicturePreview()
         ) { bitmap ->
-            if (bitmap != null) {
-                messages.add(ChatMessage("Foto berhasil diambil. Analisis gambar dengan model vision lokal akan ditambahkan pada tahap berikutnya.", false))
-                status = "Foto berhasil diambil"
-            } else {
-                status = "Kamera ditutup"
+            status = if (bitmap != null) "Foto diambil. Analisis gambar akan ditambahkan setelah chat online stabil." else "Kamera ditutup"
+            if (bitmap != null) messages.add(ChatMessage("Foto berhasil diambil. Fitur pemahaman gambar AI belum aktif pada versi ini.", false))
+        }
+
+        fun sendMessage(raw: String) {
+            val sent = raw.trim()
+            if (sent.isEmpty() || busy) return
+            if (apiKey.isBlank()) {
+                showSettings = true
+                status = "Tambahkan Gemini API key terlebih dahulu"
+                return
+            }
+            messages.add(ChatMessage(sent, true))
+            input = ""
+            busy = true
+            status = "Menghubungi Gemini..."
+            lifecycleScope.launch {
+                try {
+                    val answer = GeminiApi.reply(apiKey, messages.toList())
+                    messages.add(ChatMessage(answer, false))
+                    status = "Gemini online • siap"
+                    if (speakReplies) ttsState.value?.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "assistant_reply")
+                } catch (e: Exception) {
+                    val message = e.message ?: "Terjadi kesalahan jaringan."
+                    messages.add(ChatMessage(message, false))
+                    status = "Gagal menghubungi AI"
+                } finally {
+                    busy = false
+                }
             }
         }
 
@@ -130,22 +162,49 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Column {
                             Text("AI FLOATING", color = Color.White, fontSize = 23.sp)
-                            Text("ASSISTANT", color = Color(0xFFBBAAFF), fontSize = 14.sp)
+                            Text("GEMINI ONLINE ASSISTANT", color = Color(0xFFBBAAFF), fontSize = 12.sp)
                         }
                         TextButton(onClick = {
-                            if (!android.provider.Settings.canDrawOverlays(this@MainActivity)) {
-                                val intent = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
-                                startActivity(intent)
-                            } else {
-                                startService(Intent(this@MainActivity, FloatingService::class.java))
-                                status = "Floating bubble aktif"
-                            }
-                        }) {
-                            Text("Aktifkan bubble", color = Color(0xFFCEBFFF))
-                        }
+                            keyDraft = apiKey
+                            showSettings = !showSettings
+                        }) { Text("Pengaturan", color = Color(0xFFCEBFFF)) }
                     }
 
-                    Spacer(Modifier.height(8.dp))
+                    if (showSettings) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF252942)),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                                Text("Koneksi Gemini API", color = Color.White)
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedTextField(
+                                    value = keyDraft,
+                                    onValueChange = { keyDraft = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    label = { Text("Gemini API key") },
+                                    placeholder = { Text("Tempel API key dari Google AI Studio") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    singleLine = true
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        val clean = keyDraft.trim()
+                                        if (clean.isNotEmpty()) {
+                                            apiKey = clean
+                                            prefs.edit().putString("gemini_key", clean).apply()
+                                            showSettings = false
+                                            status = "API key tersimpan di perangkat"
+                                        } else status = "API key tidak boleh kosong"
+                                    }) { Text("Simpan") }
+                                    TextButton(onClick = { showSettings = false }) { Text("Tutup", color = Color.White) }
+                                }
+                                Text("Kunci disimpan di penyimpanan privat aplikasi dan tidak dimasukkan ke GitHub. Untuk aplikasi pribadi; jangan bagikan APK yang memakai kunci pribadi ini.", color = Color(0xFFB8B5C9), fontSize = 10.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+
                     Text(status, color = Color(0xFFB8B5C9), fontSize = 12.sp)
                     Spacer(Modifier.height(10.dp))
 
@@ -159,18 +218,13 @@ class MainActivity : ComponentActivity() {
                                 horizontalArrangement = if (message.fromUser) Arrangement.End else Arrangement.Start
                             ) {
                                 Card(
-                                    modifier = Modifier.fillMaxWidth(0.88f),
+                                    modifier = Modifier.fillMaxWidth(0.9f),
                                     shape = RoundedCornerShape(18.dp),
                                     colors = CardDefaults.cardColors(
                                         containerColor = if (message.fromUser) Color(0xFF6650C8) else Color(0xFF252942)
                                     )
                                 ) {
-                                    Text(
-                                        message.text,
-                                        modifier = Modifier.padding(14.dp),
-                                        color = Color.White,
-                                        fontSize = 14.sp
-                                    )
+                                    Text(message.text, modifier = Modifier.padding(14.dp), color = Color.White, fontSize = 14.sp)
                                 }
                             }
                         }
@@ -182,15 +236,8 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxWidth(),
                         placeholder = { Text("Tulis pesan...", color = Color.Gray) },
                         shape = RoundedCornerShape(16.dp),
-                        keyboardActions = KeyboardActions(onSend = {
-                            val sent = input.trim()
-                            if (sent.isNotEmpty()) {
-                                sendLocalMessage(sent, messages) { answer ->
-                                    ttsState.value?.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "assistant_reply")
-                                }
-                                input = ""
-                            }
-                        }),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { sendMessage(input) }),
                         maxLines = 4
                     )
                     Spacer(Modifier.height(8.dp))
@@ -209,9 +256,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                     listening = true
                                     status = "Mendengarkan..."
-                                } else {
-                                    audioPermission.launch(Manifest.permission.RECORD_AUDIO)
-                                }
+                                } else audioPermission.launch(Manifest.permission.RECORD_AUDIO)
                             },
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(containerColor = if (listening) Color(0xFFB33D58) else Color(0xFF5140A5))
@@ -224,39 +269,28 @@ class MainActivity : ComponentActivity() {
                         ) { Text("📷 Kamera") }
 
                         Button(
-                            onClick = {
-                                val sent = input.trim()
-                                if (sent.isNotEmpty()) {
-                                    sendLocalMessage(sent, messages) { answer ->
-                                        ttsState.value?.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "assistant_reply")
-                                    }
-                                    input = ""
-                                }
-                            },
+                            onClick = { sendMessage(input) },
+                            enabled = !busy,
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7657FF))
-                        ) { Text("Kirim") }
+                        ) { Text(if (busy) "Tunggu..." else "Kirim") }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Prototype: voice memakai layanan pengenal suara Android; AI LLM offline belum dipasang.",
-                        color = Color(0xFF9692AA),
-                        fontSize = 10.sp
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { speakReplies = !speakReplies }) {
+                            Text(if (speakReplies) "🔊 Suara aktif" else "🔇 Suara mati", color = Color(0xFFCEBFFF), fontSize = 11.sp)
+                        }
+                        TextButton(onClick = {
+                            ttsState.value?.stop()
+                            status = "Suara dihentikan"
+                        }) { Text("Stop suara", color = Color(0xFFCEBFFF), fontSize = 11.sp) }
+                    }
                 }
             }
         }
-    }
-
-    private fun sendLocalMessage(
-        text: String,
-        messages: MutableList<ChatMessage>,
-        onAnswer: (String) -> Unit = {}
-    ) {
-        messages.add(ChatMessage(text, true))
-        val answer = LocalReply.respond(text)
-        messages.add(ChatMessage(answer, false))
-        onAnswer(answer)
     }
 
     private fun startListening(
@@ -271,9 +305,7 @@ class MainActivity : ComponentActivity() {
         val recognizer = if (android.os.Build.VERSION.SDK_INT >= 31 &&
             SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
             SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
-        } else {
-            SpeechRecognizer.createSpeechRecognizer(this)
-        }
+        } else SpeechRecognizer.createSpeechRecognizer(this)
         onRecognizer(recognizer)
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) { onStatus("Silakan bicara") }
@@ -292,29 +324,9 @@ class MainActivity : ComponentActivity() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
         }
         recognizer.startListening(intent)
-    }
-}
-
-object LocalReply {
-    fun respond(input: String): String {
-        val q = input.lowercase(Locale("id", "ID"))
-        return when {
-            listOf("halo", "hai", "hello", "assalamualaikum").any { q.contains(it) } ->
-                "Halo! Senang bertemu denganmu. Ada yang bisa aku bantu?"
-            q.contains("nama") ->
-                "Aku AI Floating Assistant, asisten yang sedang kita bangun."
-            q.contains("jam") || q.contains("tanggal") ->
-                "Aku belum terhubung ke layanan waktu. Kamu bisa melihat waktu dan tanggal pada perangkat."
-            q.contains("terima kasih") || q.contains("makasih") ->
-                "Sama-sama! Senang bisa membantu."
-            q.contains("siapa") && q.contains("kamu") ->
-                "Aku AI Floating Assistant. Mesin bahasa lokal yang lebih cerdas akan dipasang pada tahap berikutnya."
-            else ->
-                "Pesanmu sudah diterima. Saat ini aplikasi masih memakai respons lokal sederhana, belum model bahasa AI. Tahap berikutnya adalah memasang model LLM offline agar aku bisa memahami dan menjawab pertanyaan secara kontekstual."
-        }
     }
 }
