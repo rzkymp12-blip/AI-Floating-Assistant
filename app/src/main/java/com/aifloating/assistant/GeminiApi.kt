@@ -7,14 +7,27 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
+data class GeneratedImage(
+    val text: String,
+    val imageBase64: String,
+    val mimeType: String
+)
+
 object GeminiApi {
-    private const val MODEL = "gemini-3.5-flash"
+    private const val CHAT_MODEL = "gemini-3.5-flash"
+    private const val IMAGE_MODEL = "gemini-2.5-flash-image"
+
+    fun isImageRequest(text: String): Boolean {
+        val value = text.lowercase()
+        return Regex("\\b(buat|buatkan|hasilkan|generate|create|gambar|lukis|ilustrasi)\\b").containsMatchIn(value) &&
+            Regex("\\b(gambar|image|ilustrasi|ilustrasikan|lukisan|foto|poster|wallpaper|logo|ikon)\\b").containsMatchIn(value)
+    }
 
     suspend fun reply(apiKey: String, history: List<ChatMessage>): String =
         withContext(Dispatchers.IO) {
             require(apiKey.isNotBlank()) { "Masukkan Gemini API key di Pengaturan." }
             val contents = JSONArray()
-            history.takeLast(20).forEach { message ->
+            history.filter { it.imageBase64 == null }.takeLast(20).forEach { message ->
                 val role = if (message.fromUser) "user" else "model"
                 contents.put(JSONObject()
                     .put("role", role)
@@ -29,49 +42,98 @@ object GeminiApi {
                     ))
                 ))
                 .put("contents", contents)
-                .put("generationConfig", JSONObject()
-                    .put("temperature", 0.7)
-                    .put("maxOutputTokens", 1800))
+                .put("generationConfig", JSONObject().put("temperature", 0.7).put("maxOutputTokens", 1800))
 
-            val connection = (URL("https://generativelanguage.googleapis.com/v1beta/models/$MODEL:generateContent")
-                .openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 20000
-                readTimeout = 60000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("x-goog-api-key", apiKey)
-            }
-
-            try {
-                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                val code = connection.responseCode
-                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-                val response = stream.bufferedReader().use { it.readText() }
-                if (code !in 200..299) {
-                    val detail = runCatching {
-                        JSONObject(response).optJSONObject("error")?.optString("message")
-                    }.getOrNull().orEmpty()
-                    throw IllegalStateException(
-                        when (code) {
-                            400 -> "Permintaan ditolak. Periksa format atau kuota API. $detail"
-                            401, 403 -> "API key tidak valid atau tidak memiliki akses. Periksa kunci Gemini."
-                            429 -> "Batas penggunaan Gemini tercapai. Coba lagi nanti."
-                            else -> "Gemini API gagal (HTTP $code). $detail"
-                        }
-                    )
-                }
-                val root = JSONObject(response)
-                val candidates = root.optJSONArray("candidates")
-                val parts = candidates?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-                val answer = buildString {
-                    if (parts != null) for (i in 0 until parts.length()) {
-                        append(parts.optJSONObject(i)?.optString("text").orEmpty())
-                    }
-                }.trim()
-                if (answer.isBlank()) "AI belum memberikan jawaban. Silakan coba pertanyaan lain." else answer
-            } finally {
-                connection.disconnect()
-            }
+            val response = post(apiKey, CHAT_MODEL, body)
+            extractText(response).ifBlank { "AI belum memberikan jawaban. Silakan coba pertanyaan lain." }
         }
+
+    suspend fun generateImage(apiKey: String, prompt: String): GeneratedImage =
+        withContext(Dispatchers.IO) {
+            require(apiKey.isNotBlank()) { "Masukkan Gemini API key di Pengaturan." }
+            val body = JSONObject()
+                .put("contents", JSONArray().put(JSONObject()
+                    .put("role", "user")
+                    .put("parts", JSONArray().put(JSONObject().put(
+                        "text",
+                        "Buat dan tampilkan satu gambar sesuai permintaan berikut. Hasilkan gambar sungguhan, bukan hanya prompt atau deskripsi teks. Permintaan pengguna: $prompt"
+                    )))))
+                .put("generationConfig", JSONObject()
+                    .put("responseModalities", JSONArray().put("TEXT").put("IMAGE")))
+
+            val response = post(apiKey, IMAGE_MODEL, body)
+            val candidates = response.optJSONArray("candidates")
+            val parts = candidates?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+            var text = ""
+            var imageBase64: String? = null
+            var mimeType = "image/png"
+            if (parts != null) {
+                for (i in 0 until parts.length()) {
+                    val part = parts.optJSONObject(i) ?: continue
+                    if (part.has("text")) text += part.optString("text")
+                    val inline = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
+                    if (inline != null) {
+                        val data = inline.optString("data")
+                        if (data.isNotBlank()) {
+                            imageBase64 = data
+                            mimeType = inline.optString("mimeType", inline.optString("mime_type", "image/png"))
+                            break
+                        }
+                    }
+                }
+            }
+            if (imageBase64.isNullOrBlank()) {
+                val reason = candidates?.optJSONObject(0)?.optJSONObject("finishReason")?.toString().orEmpty()
+                throw IllegalStateException(
+                    if (text.isNotBlank()) "Gemini hanya mengembalikan teks, belum menghasilkan gambar. Coba perjelas permintaan gambar. $text"
+                    else "Gemini tidak mengembalikan data gambar. Periksa akses model image generation dan kuota API. $reason"
+                )
+            }
+            GeneratedImage(text.trim(), imageBase64!!, mimeType)
+        }
+
+    private fun post(apiKey: String, model: String, body: JSONObject): JSONObject {
+        val connection = (URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+            .openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 20000
+            readTimeout = 120000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("x-goog-api-key", apiKey)
+        }
+        try {
+            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val response = stream.bufferedReader().use { it.readText() }
+            if (code !in 200..299) {
+                val detail = runCatching {
+                    JSONObject(response).optJSONObject("error")?.optString("message")
+                }.getOrNull().orEmpty()
+                throw IllegalStateException(
+                    when (code) {
+                        400 -> "Permintaan ditolak. Periksa format atau kuota API. $detail"
+                        401, 403 -> "API key tidak valid atau tidak memiliki akses ke model. Periksa kunci dan akses Gemini. $detail"
+                        404 -> "Model $model tidak tersedia untuk API key/proyek ini. $detail"
+                        429 -> "Batas penggunaan Gemini tercapai. Coba lagi nanti."
+                        else -> "Gemini API gagal (HTTP $code). $detail"
+                    }
+                )
+            }
+            return JSONObject(response)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun extractText(response: JSONObject): String {
+        val candidates = response.optJSONArray("candidates")
+        val parts = candidates?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+        return buildString {
+            if (parts != null) for (i in 0 until parts.length()) {
+                append(parts.optJSONObject(i)?.optString("text").orEmpty())
+            }
+        }.trim()
+    }
 }
