@@ -27,7 +27,7 @@ object GeminiApi {
         withContext(Dispatchers.IO) {
             require(apiKey.isNotBlank()) { "Masukkan Gemini API key di Pengaturan." }
             val contents = JSONArray()
-            history.filter { it.imageBase64 == null }.takeLast(20).forEach { message ->
+            history.filter { it.imageBase64 == null }.takeLast(12).forEach { message ->
                 val role = if (message.fromUser) "user" else "model"
                 contents.put(JSONObject()
                     .put("role", role)
@@ -38,11 +38,11 @@ object GeminiApi {
                     "parts",
                     JSONArray().put(JSONObject().put(
                         "text",
-                        "Kamu adalah AI Floating Assistant, asisten pribadi yang ramah, cerdas, dan komunikatif. Jawab selalu dalam bahasa Indonesia kecuali pengguna meminta bahasa lain. Gunakan gaya natural, jelas, dan membantu. Untuk percakapan suara, buat jawaban ringkas dan enak didengar."
+                        "Kamu adalah AI Floating Assistant, asisten pribadi yang ramah, cerdas, dan komunikatif. Jawab selalu dalam bahasa Indonesia kecuali pengguna meminta bahasa lain. Gunakan gaya natural, jelas, dan membantu. Utamakan jawaban langsung dan ringkas, terutama untuk percakapan suara; hindari pembukaan panjang dan pengulangan."
                     ))
                 ))
                 .put("contents", contents)
-                .put("generationConfig", JSONObject().put("temperature", 0.7).put("maxOutputTokens", 1800))
+                .put("generationConfig", JSONObject().put("temperature", 0.6).put("maxOutputTokens", 700))
 
             val response = post(apiKey, CHAT_MODEL, body)
             extractText(response).ifBlank { "AI belum memberikan jawaban. Silakan coba pertanyaan lain." }
@@ -96,8 +96,8 @@ object GeminiApi {
         val connection = (URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
             .openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 20000
-            readTimeout = 120000
+            connectTimeout = 15000
+            readTimeout = 60000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("x-goog-api-key", apiKey)
